@@ -482,6 +482,36 @@ final class SnipModel: ObservableObject {
 
     // MARK: Commands
 
+    func duplicateSelected() {
+        guard let s = selected else { return }
+        pushUndo()
+        var copy = s.offset(14, 14)
+        copy.id = UUID()
+        if copy.kind == .step { copy.number = (doc.marks.filter { $0.kind == .step }.map(\.number).max() ?? 0) + 1 }
+        doc.marks.append(copy)
+        selectedID = copy.id
+    }
+
+    func bringToFront() {
+        guard let s = selected, doc.marks.last?.id != s.id else { return }
+        pushUndo()
+        doc.marks.removeAll { $0.id == s.id }
+        doc.marks.append(s)
+    }
+
+    func editSelectedText() {
+        guard let s = selected, s.kind == .text else { return }
+        editingID = s.id
+    }
+
+    func clearAll() {
+        guard !doc.marks.isEmpty else { return }
+        commitText()
+        pushUndo()
+        doc.marks.removeAll()
+        selectedID = nil
+    }
+
     func deleteSelected() {
         guard let id = selectedID else { return }
         pushUndo()
@@ -728,8 +758,8 @@ final class SnipEditorController: NSObject, NSWindowDelegate {
     private init(_ cg: CGImage, pointSize: CGSize) {
         model = SnipModel(base: cg, pointSize: pointSize)
         let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let w = min(max(pointSize.width + 80, 800), screen.width * 0.92)
-        let h = min(max(pointSize.height + 170, 520), screen.height * 0.92)
+        let w = min(max(pointSize.width + 84 + 272 + 100, 1040), screen.width * 0.94)
+        let h = min(max(pointSize.height + 170, 660), screen.height * 0.94)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: w, height: h),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
@@ -738,7 +768,9 @@ final class SnipEditorController: NSObject, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 780, height: 440)
+        window.minSize = NSSize(width: 960, height: 600)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(white: 0.075, alpha: 1)
         window.delegate = self
         window.contentView = NSHostingView(rootView: SnipEditorView(model: model, actions: .init(
             copy: { [weak self] in self?.model.copyToClipboard() },
@@ -801,132 +833,155 @@ final class SnipEditorController: NSObject, NSWindowDelegate {
     }
 }
 
+// MARK: - Theme
+
+enum SnipTheme {
+    static let chrome = Color(white: 0.075)
+    static let card = Color.white.opacity(0.05)
+    static let cardHover = Color.white.opacity(0.09)
+    static let hairline = Color.white.opacity(0.08)
+    static let text = Color.white.opacity(0.92)
+    static let text2 = Color.white.opacity(0.55)
+    static let text3 = Color.white.opacity(0.32)
+    static let brandA = Color(red: 1.00, green: 0.42, blue: 0.33)
+    static let brandB = Color(red: 0.89, green: 0.15, blue: 0.42)
+    static let brand = LinearGradient(colors: [brandA, brandB], startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+
+extension SnipTool {
+    var short: String {
+        switch self {
+        case .select: "Select"
+        case .arrow: "Arrow"
+        case .rect: "Box"
+        case .ellipse: "Circle"
+        case .line: "Line"
+        case .marker: "Highlight"
+        case .text: "Text"
+        case .step: "Steps"
+        case .pixelate: "Blur"
+        case .crop: "Crop"
+        }
+    }
+
+    var tip: String {
+        switch self {
+        case .select: "Click a mark to select it. Drag to move it, pull its handles to resize. Double-click text to edit. Arrow keys nudge."
+        case .arrow: "Drag from the thing you're explaining to the thing you're pointing at. Hold ⇧ to snap to 45°."
+        case .rect: "Drag to frame an area. Hold ⇧ for a perfect square."
+        case .ellipse: "Drag to circle something. Hold ⇧ for a perfect circle."
+        case .line: "Drag to draw a straight line. Hold ⇧ to snap to 45°."
+        case .marker: "Drag over text to highlight it, like a marker pen."
+        case .text: "Click where the label should go and type, then press ⏎. Drag a label to move it, click it to edit."
+        case .step: "Click to drop numbered badges ① ② ③. They count up by themselves."
+        case .pixelate: "Drag over passwords, IPs or names to blur them out."
+        case .crop: "Drag over the part to keep, then press ⏎ or Apply Crop."
+        }
+    }
+
+    var usesColor: Bool { ![.crop, .pixelate].contains(self) }
+    var usesSize: Bool { ![.crop, .pixelate, .marker].contains(self) }
+
+    static let groups: [[SnipTool]] = [[.select], [.arrow, .line, .rect, .ellipse], [.marker, .text, .step], [.pixelate, .crop]]
+}
+
+// MARK: - Editor
+
 struct SnipEditorView: View {
     struct Actions { let copy: () -> Void; let copyAndClose: () -> Void; let save: () -> Void }
     @ObservedObject var model: SnipModel
     let actions: Actions
-
-    private let barSpace: CGFloat = 68  // room for the floating bars above and below the image
+    @State private var zoom: CGFloat = 1
 
     var body: some View {
+        HStack(spacing: 0) {
+            SnipToolRail(model: model)
+            Rectangle().fill(SnipTheme.hairline).frame(width: 1)
+            stageArea
+            Rectangle().fill(SnipTheme.hairline).frame(width: 1)
+            SnipInspector(model: model, actions: actions)
+        }
+        .background(SnipTheme.chrome)
+        .ignoresSafeArea()
+        .frame(minWidth: 960, minHeight: 600)
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: Stage
+
+    private var stageArea: some View {
         ZStack {
-            SnipBackdrop()
+            RadialGradient(colors: [Color(white: 0.17), Color(white: 0.105)], center: .center, startRadius: 40, endRadius: 900)
             GeometryReader { geo in
                 let size = model.doc.size
-                let availW = geo.size.width - 56, availH = geo.size.height - barSpace * 2
-                let z = max(0.1, min(1, availW / max(size.width, 1), availH / max(size.height, 1)))
+                let z = max(0.1, min(1, geo.size.width / max(size.width, 1), geo.size.height / max(size.height, 1)))
                 stage(zoom: z)
                     .frame(width: size.width * z, height: size.height * z, alignment: .topLeading)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white.opacity(0.08)))
-                    .shadow(color: .black.opacity(0.28), radius: 24, y: 10)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+                    .shadow(color: .black.opacity(0.55), radius: 30, y: 14)
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .onAppear { zoom = z }
+                    .onChange(of: z) { _, nz in zoom = nz }
             }
+            .padding(.horizontal, 40)
+            .padding(.top, 64)
+            .padding(.bottom, 84)
         }
-        .overlay(alignment: .top) { topBar }
-        .overlay(alignment: .bottom) { bottomArea }
-        .ignoresSafeArea()
-        .frame(minWidth: 780, minHeight: 440)
+        .overlay(alignment: .top) { header }
+        .overlay(alignment: .bottom) { bottomPill.padding(.bottom, 20) }
     }
 
-    // MARK: Top: tools in the middle, output actions on the right
-
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            Color.clear.frame(width: 64, height: 1)  // traffic lights
-            Spacer(minLength: 0)
-            HStack(spacing: 2) {
-                ForEach(SnipTool.allCases) { t in
-                    SnipToolButton(tool: t, selected: model.tool == t) { model.tool = t }
-                    if t == .select || t == .step {
-                        Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 18).padding(.horizontal, 4)
-                    }
-                }
-            }
-            .padding(5)
-            .glassCapsule()
-            Spacer(minLength: 0)
-            HStack(spacing: 4) {
-                SnipIconButton(symbol: "square.and.arrow.down", help: "Save as PNG or JPEG (⌘S)", action: actions.save)
-                SnipIconButton(symbol: "doc.on.doc", help: "Copy to clipboard (⌘C)", action: actions.copy)
-                Button(action: actions.copyAndClose) {
-                    Label("Done", systemImage: "checkmark").font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 4)
-                }
-                .prominentGlassButton()
-                .help("Copy to clipboard and close (⏎)")
-            }
-            .padding(5)
-            .glassCapsule()
-        }
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-    }
-
-    // MARK: Bottom: style controls, or crop actions; toast above
-
-    private var bottomArea: some View {
+    private var header: some View {
         VStack(spacing: 10) {
+            VStack(spacing: 2) {
+                Text("Screenshot")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SnipTheme.text)
+                Text("\(Int(model.doc.size.width)) × \(Int(model.doc.size.height)) pt  ·  \(Int((zoom * 100).rounded()))%")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(SnipTheme.text3)
+            }
+            .padding(.top, 10)
             if let t = model.toast {
                 Label(t, systemImage: "checkmark.circle.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .symbolRenderingMode(.multicolor)
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 14).padding(.vertical, 8)
-                    .glassCapsule()
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .background(Capsule().fill(Color(red: 0.16, green: 0.62, blue: 0.36)))
+                    .shadow(color: .black.opacity(0.4), radius: 10, y: 4)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
+        }
+        .animation(.snappy(duration: 0.25), value: model.toast)
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder private var bottomPill: some View {
+        HStack(spacing: 4) {
             if model.cropRect != nil {
-                HStack(spacing: 10) {
-                    Text("\(Int(model.cropRect?.width ?? 0)) × \(Int(model.cropRect?.height ?? 0))")
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 8)
-                    Button("Cancel") { _ = model.escape() }.buttonStyle(.borderless)
-                    Button { model.applyCrop() } label: { Label("Crop", systemImage: "crop").font(.system(size: 12, weight: .semibold)) }
-                        .prominentGlassButton()
-                }
-                .padding(5)
-                .glassCapsule()
+                Text("\(Int(model.cropRect?.width ?? 0)) × \(Int(model.cropRect?.height ?? 0))")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(SnipTheme.text2)
+                    .padding(.horizontal, 10)
+                SnipPillButton(title: "Cancel", symbol: "xmark") { _ = model.escape() }
+                SnipPrimaryButton(title: "Apply Crop", symbol: "crop", height: 32) { model.applyCrop() }
+                    .frame(width: 140)
             } else {
-                styleBar
+                SnipPillButton(title: nil, symbol: "arrow.uturn.backward", help: "Undo  ⌘Z") { model.undo() }
+                    .disabled(!model.canUndo)
+                SnipPillButton(title: nil, symbol: "arrow.uturn.forward", help: "Redo  ⇧⌘Z") { model.redo() }
+                    .disabled(!model.canRedo)
+                Rectangle().fill(SnipTheme.hairline).frame(width: 1, height: 18).padding(.horizontal, 4)
+                SnipPillButton(title: "Clear All", symbol: "trash", help: "Remove every mark") { model.clearAll() }
+                    .disabled(model.doc.marks.isEmpty)
             }
         }
-        .padding(.bottom, 14)
-        .animation(.snappy(duration: 0.22), value: model.toast)
-        .animation(.snappy(duration: 0.22), value: model.cropRect == nil)
-    }
-
-    private var styleBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                ForEach(Array(SnipPalette.swatches.enumerated()), id: \.offset) { i, s in
-                    SnipSwatch(color: s.color, name: s.name, index: i, selected: model.color == i) { model.setColor(i) }
-                }
-            }
-            divider
-            HStack(spacing: 2) {
-                ForEach(0..<3) { i in
-                    SnipWeightButton(level: i, selected: (model.selected?.size ?? model.size) == i) { model.setSize(i) }
-                }
-            }
-            divider
-            HStack(spacing: 2) {
-                SnipIconButton(symbol: "arrow.uturn.backward", help: "Undo (⌘Z)", action: model.undo).disabled(!model.canUndo)
-                SnipIconButton(symbol: "arrow.uturn.forward", help: "Redo (⇧⌘Z)", action: model.redo).disabled(!model.canRedo)
-            }
-            divider
-            Text("\(Int(model.doc.size.width)) × \(Int(model.doc.size.height))")
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(.secondary)
-            SnipShortcutsButton()
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .glassCapsule()
-    }
-
-    private var divider: some View {
-        Rectangle().fill(Color.primary.opacity(0.12)).frame(width: 1, height: 18)
+        .padding(5)
+        .background(Capsule().fill(Color(white: 0.16)))
+        .overlay(Capsule().strokeBorder(SnipTheme.hairline))
+        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+        .animation(.snappy(duration: 0.2), value: model.cropRect == nil)
     }
 
     @ViewBuilder private func stage(zoom z: CGFloat) -> some View {
@@ -953,30 +1008,46 @@ struct SnipEditorView: View {
     }
 }
 
-// MARK: - Controls
+// MARK: - Tool rail
 
-/// A quiet backdrop with a faint dot grid, so the screenshot is the brightest thing in the window.
-private struct SnipBackdrop: View {
+private struct SnipToolRail: View {
+    @ObservedObject var model: SnipModel
+    @State private var showKeys = false
+
     var body: some View {
-        Canvas { ctx, size in
-            let step: CGFloat = 18
-            var dots = Path()
-            var y: CGFloat = step / 2
-            while y < size.height {
-                var x: CGFloat = step / 2
-                while x < size.width { dots.addEllipse(in: CGRect(x: x - 0.75, y: y - 0.75, width: 1.5, height: 1.5)); x += step }
-                y += step
+        VStack(spacing: 0) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 2) {
+                    ForEach(Array(SnipTool.groups.enumerated()), id: \.offset) { gi, group in
+                        if gi > 0 {
+                            Rectangle().fill(SnipTheme.hairline).frame(width: 36, height: 1).padding(.vertical, 5)
+                        }
+                        ForEach(group) { t in
+                            SnipRailButton(tool: t, selected: model.tool == t) { model.tool = t }
+                        }
+                    }
+                }
+                .padding(.top, 44)  // clear of the traffic lights
+                .padding(.bottom, 6)
             }
-            ctx.fill(dots, with: .color(.primary.opacity(0.07)))
+            Button { showKeys.toggle() } label: {
+                Image(systemName: "keyboard")
+                    .font(.system(size: 14))
+                    .foregroundStyle(SnipTheme.text2)
+                    .frame(width: 40, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Keyboard shortcuts")
+            .popover(isPresented: $showKeys, arrowEdge: .trailing) { SnipShortcutSheet() }
+            .padding(.bottom, 8)
         }
-        .background(Color(nsColor: NSColor(name: nil) { a in
-            a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.10, alpha: 1) : NSColor(white: 0.90, alpha: 1)
-        }))
-        .ignoresSafeArea()
+        .frame(width: 84)
+        .background(SnipTheme.chrome)
     }
 }
 
-private struct SnipToolButton: View {
+private struct SnipRailButton: View {
     let tool: SnipTool
     let selected: Bool
     let action: () -> Void
@@ -984,50 +1055,175 @@ private struct SnipToolButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: tool.symbol)
-                .font(.system(size: 14, weight: selected ? .semibold : .regular))
-                .frame(width: 32, height: 30)
-                .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.85))
-                .background {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(selected ? Color.accentColor : Color.primary.opacity(hover ? 0.08 : 0))
+            VStack(spacing: 4) {
+                Image(systemName: tool.symbol)
+                    .font(.system(size: 17, weight: selected ? .semibold : .regular))
+                    .frame(height: 20)
+                Text(tool.short)
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selected ? Color.white : (hover ? SnipTheme.text : SnipTheme.text2))
+            .frame(width: 66, height: 48)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(SnipTheme.brand)
+                        .shadow(color: SnipTheme.brandB.opacity(0.45), radius: 8, y: 3)
+                } else {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hover ? SnipTheme.cardHover : .clear)
                 }
-                .contentShape(Rectangle())
+            }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .animation(.snappy(duration: 0.15), value: selected)
-        .help("\(tool.label)  \(tool.key.uppercased())")
+        .animation(.easeOut(duration: 0.1), value: hover)
+        .help("\(tool.label)  —  \(tool.key.uppercased())")
         .accessibilityLabel(tool.label)
     }
 }
 
-private struct SnipIconButton: View {
-    let symbol: String
-    let help: String
-    let action: () -> Void
-    @State private var hover = false
-    @Environment(\.isEnabled) private var enabled
+// MARK: - Inspector
+
+private struct SnipInspector: View {
+    @ObservedObject var model: SnipModel
+    let actions: SnipEditorView.Actions
+
+    /// What the style controls act on: the selected mark's tool, else the active tool.
+    private var styleTool: SnipTool {
+        guard let s = model.selected else { return model.tool }
+        switch s.kind {
+        case .arrow: return .arrow
+        case .rect: return .rect
+        case .ellipse: return .ellipse
+        case .line: return .line
+        case .marker: return .marker
+        case .text: return .text
+        case .step: return .step
+        case .pixelate: return .pixelate
+        }
+    }
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .frame(width: 30, height: 28)
-                .foregroundStyle(Color.primary.opacity(enabled ? 0.85 : 0.3))
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(hover && enabled ? 0.08 : 0)))
-                .contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 22) {
+                    toolCard
+                    if styleTool.usesColor { colorSection }
+                    if styleTool.usesSize { sizeSection }
+                    if let s = model.selected { selectionSection(s) }
+                }
+                .padding(.top, 48)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 18)
+                .animation(.snappy(duration: 0.2), value: model.tool)
+                .animation(.snappy(duration: 0.2), value: model.selectedID)
+            }
+            outputSection
         }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-        .help(help)
-        .accessibilityLabel(help)
+        .frame(width: 272)
+        .background(SnipTheme.chrome)
+    }
+
+    private var toolCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: model.tool.symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(SnipTheme.brand))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.tool.label)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(SnipTheme.text)
+                    Text("Shortcut  \(model.tool.key.uppercased())")
+                        .font(.system(size: 11))
+                        .foregroundStyle(SnipTheme.text3)
+                }
+            }
+            Text(model.tool.tip)
+                .font(.system(size: 12))
+                .foregroundStyle(SnipTheme.text2)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(SnipTheme.card))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(SnipTheme.hairline))
+    }
+
+    private var colorSection: some View {
+        section("Color") {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(38), spacing: 8), count: 5), alignment: .leading, spacing: 8) {
+                ForEach(Array(SnipPalette.swatches.enumerated()), id: \.offset) { i, s in
+                    SnipSwatch(swatch: s, index: i, selected: model.color == i) { model.setColor(i) }
+                }
+            }
+        }
+    }
+
+    private var sizeSection: some View {
+        section(styleTool == .text ? "Text Size" : styleTool == .step ? "Badge Size" : "Thickness") {
+            HStack(spacing: 8) {
+                ForEach(0..<3) { i in
+                    SnipSizeCard(level: i, tool: styleTool, color: SnipPalette.color(model.color),
+                                 selected: (model.selected?.size ?? model.size) == i) { model.setSize(i) }
+                }
+            }
+        }
+    }
+
+    private func selectionSection(_ s: SnipMark) -> some View {
+        section("Selected") {
+            VStack(spacing: 6) {
+                if s.kind == .text {
+                    SnipRowButton(title: "Edit Text", symbol: "character.cursor.ibeam") { model.editSelectedText() }
+                }
+                SnipRowButton(title: "Duplicate", symbol: "plus.square.on.square") { model.duplicateSelected() }
+                SnipRowButton(title: "Bring to Front", symbol: "square.3.layers.3d.top.filled") { model.bringToFront() }
+                SnipRowButton(title: "Delete", symbol: "trash", shortcut: "⌫", destructive: true) { model.deleteSelected() }
+            }
+        }
+    }
+
+    private var outputSection: some View {
+        VStack(spacing: 8) {
+            SnipPrimaryButton(title: "Copy to Clipboard", symbol: "doc.on.doc.fill", height: 42, action: actions.copy)
+                .help("⌘C")
+            HStack(spacing: 8) {
+                SnipSecondaryButton(title: "Save…", symbol: "square.and.arrow.down", action: actions.save)
+                    .help("Save as PNG or JPEG  ⌘S")
+                SnipSecondaryButton(title: "Done", symbol: "checkmark", action: actions.copyAndClose)
+                    .help("Copy and close  ⏎")
+            }
+            Text("⏎ copies and closes  ·  esc closes")
+                .font(.system(size: 10.5))
+                .foregroundStyle(SnipTheme.text3)
+                .padding(.top, 2)
+        }
+        .padding(18)
+        .overlay(alignment: .top) { Rectangle().fill(SnipTheme.hairline).frame(height: 1) }
+    }
+
+    private func section<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title.uppercased())
+                .font(.system(size: 10.5, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(SnipTheme.text3)
+            content()
+        }
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 }
 
+// MARK: - Controls
+
 private struct SnipSwatch: View {
-    let color: Color
-    let name: String
+    let swatch: SnipPalette.Swatch
     let index: Int
     let selected: Bool
     let action: () -> Void
@@ -1036,110 +1232,213 @@ private struct SnipSwatch: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                Circle().strokeBorder(Color.primary.opacity(selected ? 0.85 : 0), lineWidth: 2)
-                    .frame(width: 24, height: 24)
-                Circle().fill(color)
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5))
-                    .frame(width: selected ? 16 : 18, height: selected ? 16 : 18)
-                    .scaleEffect(hover && !selected ? 1.12 : 1)
+                Circle()
+                    .strokeBorder(selected ? Color.white : .clear, lineWidth: 2)
+                    .frame(width: 36, height: 36)
+                Circle()
+                    .fill(swatch.color)
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.15), lineWidth: 1))
+                    .frame(width: 28, height: 28)
+                    .scaleEffect(hover && !selected ? 1.1 : 1)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(swatch.light ? Color.black.opacity(0.75) : .white)
+                }
             }
-            .frame(width: 26, height: 28)
-            .contentShape(Rectangle())
+            .frame(width: 38, height: 38)
+            .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .animation(.snappy(duration: 0.15), value: selected)
-        .animation(.snappy(duration: 0.12), value: hover)
-        .help("\(name)  \(index + 1)")
-        .accessibilityLabel(name)
+        .animation(.easeOut(duration: 0.1), value: hover)
+        .help("\(swatch.name)  —  \(index + 1)")
+        .accessibilityLabel(swatch.name)
     }
 }
 
-private struct SnipWeightButton: View {
+private struct SnipSizeCard: View {
     let level: Int
+    let tool: SnipTool
+    let color: Color
     let selected: Bool
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
-            Capsule()
-                .fill(selected ? Color.white : Color.primary.opacity(0.8))
-                .frame(width: 14, height: [2, 4, 6][level])
-                .frame(width: 30, height: 28)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? Color.accentColor : Color.primary.opacity(hover ? 0.08 : 0)))
+            VStack(spacing: 6) {
+                preview.frame(height: 24)
+                Text(["Small", "Medium", "Large"][level])
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(selected ? SnipTheme.text : SnipTheme.text2)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 62)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(selected ? Color.white.opacity(0.10) : (hover ? SnipTheme.cardHover : SnipTheme.card)))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(selected ? AnyShapeStyle(SnipTheme.brand) : AnyShapeStyle(SnipTheme.hairline), lineWidth: selected ? 1.5 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+
+    @ViewBuilder private var preview: some View {
+        switch tool {
+        case .text:
+            Text("Aa").font(.system(size: [12, 16, 21][level], weight: .bold)).foregroundStyle(color)
+        case .step:
+            let d: CGFloat = [14, 18, 23][level]
+            Circle().fill(color).frame(width: d, height: d)
+                .overlay(Text("1").font(.system(size: d * 0.6, weight: .heavy, design: .rounded)).foregroundStyle(.white))
+        default:
+            Capsule().fill(color).frame(width: 34, height: [2.5, 4, 7][level])
+        }
+    }
+}
+
+private struct SnipRowButton: View {
+    let title: String
+    let symbol: String
+    var shortcut: String?
+    var destructive = false
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol).font(.system(size: 12, weight: .medium)).frame(width: 18)
+                Text(title).font(.system(size: 12.5, weight: .medium))
+                Spacer()
+                if let shortcut { Text(shortcut).font(.system(size: 11)).foregroundStyle(SnipTheme.text3) }
+            }
+            .foregroundStyle(destructive ? Color(red: 1, green: 0.45, blue: 0.45) : SnipTheme.text)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(hover ? SnipTheme.cardHover : SnipTheme.card))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+private struct SnipPrimaryButton: View {
+    let title: String
+    let symbol: String
+    var height: CGFloat = 40
+    let action: () -> Void
+    @State private var hover = false
+    @State private var pressed = false
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(SnipTheme.brand))
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white.opacity(hover ? 0.08 : 0)))
+                .shadow(color: SnipTheme.brandB.opacity(hover ? 0.5 : 0.3), radius: hover ? 12 : 8, y: 4)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .help(["Thin · small text", "Medium", "Thick · large text"][level])
+        .animation(.easeOut(duration: 0.12), value: hover)
     }
 }
 
-private struct SnipShortcutsButton: View {
-    @State private var show = false
+private struct SnipSecondaryButton: View {
+    let title: String
+    let symbol: String
+    let action: () -> Void
+    @State private var hover = false
 
     var body: some View {
-        SnipIconButton(symbol: "keyboard", help: "Keyboard shortcuts") { show.toggle() }
-            .popover(isPresented: $show, arrowEdge: .top) {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
-                    ForEach(SnipTool.allCases) { t in
-                        GridRow {
-                            key(t.key.uppercased())
-                            Label(t.label, systemImage: t.symbol).font(.system(size: 12))
-                        }
-                    }
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    row("1–9", "Colour")
-                    row("⇧", "Square, circle, 45° lines")
-                    row("←→↑↓", "Nudge (⇧ 10 pt)")
-                    row("⌫", "Delete selected")
-                    row("⌘Z", "Undo  ·  ⇧⌘Z redo")
-                    row("⌘C", "Copy  ·  ⌘S save")
-                    row("⏎", "Done: copy & close")
-                    row("esc", "Cancel crop, deselect, close")
-                }
-                .padding(16)
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(SnipTheme.text)
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(hover ? SnipTheme.cardHover : SnipTheme.card))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(SnipTheme.hairline))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+private struct SnipPillButton: View {
+    let title: String?
+    let symbol: String
+    var help: String?
+    let action: () -> Void
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 12.5, weight: .medium))
+                if let title { Text(title).font(.system(size: 12, weight: .medium)) }
             }
+            .foregroundStyle(enabled ? SnipTheme.text : SnipTheme.text3)
+            .padding(.horizontal, title == nil ? 0 : 12)
+            .frame(minWidth: 32, minHeight: 32)
+            .background(Capsule().fill(hover && enabled ? SnipTheme.cardHover : .clear))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(help ?? title ?? "")
+    }
+}
+
+private struct SnipShortcutSheet: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Keyboard Shortcuts").font(.system(size: 13, weight: .semibold))
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
+                ForEach(SnipTool.allCases) { t in
+                    GridRow {
+                        key(t.key.uppercased())
+                        Label(t.label, systemImage: t.symbol).font(.system(size: 12))
+                    }
+                }
+                Divider().gridCellUnsizedAxes(.horizontal)
+                row("1–9", "Color")
+                row("⇧", "Square, circle, 45° lines")
+                row("← →", "Nudge  (⇧ = 10 pt)")
+                row("⌫", "Delete selected")
+                row("⌘Z", "Undo   ·   ⇧⌘Z redo")
+                row("⌘C", "Copy   ·   ⌘S save")
+                row("⏎", "Copy and close")
+                row("esc", "Cancel crop, deselect, close")
+            }
+        }
+        .padding(18)
     }
 
     private func key(_ s: String) -> some View {
         Text(s)
             .font(.system(size: 11, weight: .semibold, design: .rounded))
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .frame(minWidth: 22)
+            .frame(minWidth: 26)
             .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
     }
 
     private func row(_ k: String, _ label: String) -> some View {
-        GridRow {
-            key(k)
-            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
-        }
+        GridRow { key(k); Text(label).font(.system(size: 12)).foregroundStyle(.secondary) }
     }
 }
 
-private extension View {
-    /// Liquid Glass on macOS 26, a frosted capsule before that.
-    @ViewBuilder func glassCapsule() -> some View {
-        if #available(macOS 26, *) {
-            self.glassEffect(.regular, in: Capsule())
-        } else {
-            self.background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.12)))
-                .shadow(color: .black.opacity(0.2), radius: 14, y: 5)
-        }
-    }
-
-    @ViewBuilder func prominentGlassButton() -> some View {
-        if #available(macOS 26, *) {
-            self.buttonStyle(.glassProminent).controlSize(.large)
-        } else {
-            self.buttonStyle(.borderedProminent).controlSize(.large).clipShape(Capsule())
-        }
-    }
-}
 /// Selection outline, handles and the crop mask — on screen only, never exported.
 private struct SnipOverlay: View {
     @ObservedObject var model: SnipModel
