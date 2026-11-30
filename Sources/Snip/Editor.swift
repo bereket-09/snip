@@ -287,6 +287,8 @@ final class SnipModel: ObservableObject {
     private var redoStack: [Doc] = [] { didSet { canRedo = !redoStack.isEmpty } }
     private var drag: Drag?
     private var pre: Doc?
+    /// A click (not a drag) on text opens it for typing; a drag moves it.
+    private var editOnClick: UUID?
 
     private enum Drag {
         case idle
@@ -381,6 +383,12 @@ final class SnipModel: ObservableObject {
             selectedID = nil
         }
         if case .crop = drag, let r = cropRect, r.width < 4 || r.height < 4 { cropRect = nil }
+        if case .move(let id, let orig, _) = drag, editOnClick == id, let m = mark(id),
+           hypot(m.a.x - orig.a.x, m.a.y - orig.a.y) < 3 {
+            doc.marks = doc.marks.map { $0.id == id ? orig : $0 }  // undo the tiny wiggle
+            editingID = id
+        }
+        editOnClick = nil
         if let pre, pre.marks != doc.marks { undoStack.append(pre); redoStack = [] }
         drag = nil
         pre = nil
@@ -390,8 +398,8 @@ final class SnipModel: ObservableObject {
         pre = doc
         if editingID != nil {  // a click outside the text field finishes typing
             commitText()
-            drag = .idle
-            return
+            // …and grabbing a text label right away still drags it.
+            guard doc.marks.last(where: { $0.hit(p) })?.kind == .text else { drag = .idle; return }
         }
         let double = (NSApp?.currentEvent?.clickCount ?? 1) >= 2
         if let s = selected, let h = s.handles.firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) <= 8 / zoomHint }) {
@@ -402,7 +410,7 @@ final class SnipModel: ObservableObject {
         let hit = doc.marks.last { $0.hit(p) }
         if let hit, tool == .select || hit.id == selectedID || double || (tool == .text && hit.kind == .text) {
             selectedID = hit.id
-            if hit.kind == .text, double || tool == .text { editingID = hit.id; drag = .idle; return }
+            if hit.kind == .text, double || tool == .text { editOnClick = hit.id }
             drag = .move(hit.id, hit, p)
             return
         }
@@ -1216,6 +1224,16 @@ enum SnipSelfTest {
         if let id = m.editingID { m.textBinding(id).wrappedValue = "Check this port" }
         m.commitText()
         guard m.doc.marks.count == 9 else { print("expected 9 marks, got \(m.doc.marks.count)"); return 1 }
+        // Text: a drag moves it (with the Text tool too), a plain click opens it for typing.
+        guard let label = m.doc.marks.first(where: { $0.kind == .text }) else { return 1 }
+        let grab = CGPoint(x: label.a.x + 5, y: label.a.y + 5)
+        drag(.text, grab, CGPoint(x: grab.x - 60, y: grab.y - 20))
+        guard let moved = m.mark(label.id), abs(moved.a.x - (label.a.x - 60)) < 0.5, m.editingID == nil else {
+            print("text did not move"); return 1
+        }
+        drag(.text, CGPoint(x: moved.a.x + 5, y: moved.a.y + 5), CGPoint(x: moved.a.x + 5, y: moved.a.y + 5))
+        guard m.editingID == label.id else { print("click on text did not start editing"); return 1 }
+        m.commitText()
         m.undo(); m.redo()
         guard let png = m.pngData() else { print("render failed"); return 1 }
         do { try png.write(to: URL(fileURLWithPath: out)) } catch { print(error); return 1 }

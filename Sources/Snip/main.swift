@@ -17,6 +17,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         SnipHotKey.register()
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        // A stable name lets macOS and menu bar managers (Ice, Bartender) identify
+        // the item and remember where it was placed.
+        item.autosaveName = "snipIcon"
+        item.behavior = []  // never let ⌘-dragging it off the bar remove it
+        item.isVisible = true
         item.button?.image = NSImage(systemSymbolName: "scissors", accessibilityDescription: "Snip")
         item.button?.toolTip = "Snip (\(SnipHotKey.label))"
         let menu = NSMenu()
