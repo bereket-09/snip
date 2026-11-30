@@ -4,6 +4,9 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UniformTypeIdentifiers
+import os
+
+let snipLog = Logger(subsystem: "app.snip.Snip", category: "capture")
 
 // Snip: a FastStone-style "capture a region, mark it up, copy or save" tool.
 // The region picker is macOS's own (`screencapture -i`: drag a region, Space for
@@ -16,6 +19,7 @@ enum Snip {
     private static var capturing = false
 
     static func capture() {
+        snipLog.notice("capture requested (busy: \(capturing), screen access: \(CGPreflightScreenCaptureAccess()))")
         guard !capturing else { return }
         guard ensureScreenAccess() else { return }
         let url = FileManager.default.temporaryDirectory
@@ -24,7 +28,8 @@ enum Snip {
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         // -i interactive (region, or Space for a window) · -o no window shadow · -x no sound
         p.arguments = ["-i", "-o", "-x", url.path]
-        p.terminationHandler = { _ in
+        p.terminationHandler = { proc in
+            snipLog.notice("screencapture exited \(proc.terminationStatus), file: \(FileManager.default.fileExists(atPath: url.path))")
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     capturing = false
@@ -79,15 +84,20 @@ enum Snip {
     /// Without Screen Recording permission `screencapture` only sees the wallpaper.
     private static func ensureScreenAccess() -> Bool {
         if CGPreflightScreenCaptureAccess() { return true }
-        let asked = "snip.askedScreenAccess"
-        if !UserDefaults.standard.bool(forKey: asked) {
-            UserDefaults.standard.set(true, forKey: asked)
-            CGRequestScreenCaptureAccess()  // shows the system prompt once
-            return false
-        }
+        // Adds Snip to the Screen Recording list (and shows macOS's own prompt the first time).
+        CGRequestScreenCaptureAccess()
+        if CGPreflightScreenCaptureAccess() { return true }
+        // Never fail silently: say what's missing and take the user straight there.
         let a = NSAlert()
-        a.messageText = "Allow Snip to record the screen"
-        a.informativeText = "Snip needs Screen Recording permission to capture other apps. Turn on Snip in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen Snip."
+        a.icon = NSImage(systemSymbolName: "record.circle", accessibilityDescription: nil)
+        a.messageText = "Snip needs Screen Recording permission"
+        a.informativeText = """
+        1. Click Open System Settings.
+        2. Turn on Snip under Screen & System Audio Recording.
+        3. Choose Quit & Reopen when macOS asks (or quit Snip from its menu bar icon and open it again).
+
+        Then press \(SnipHotKey.label) again.
+        """
         NSApp.activate(ignoringOtherApps: true)
         a.addButton(withTitle: "Open System Settings")
         a.addButton(withTitle: "Cancel")
@@ -108,12 +118,14 @@ enum SnipHotKey {
         guard ref == nil else { return }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            snipLog.notice("hotkey pressed")
             DispatchQueue.main.async { MainActor.assumeIsolated { Snip.capture() } }
             return noErr
         }, 1, &spec, nil, nil)
         let id = EventHotKeyID(signature: OSType(0x5444_5350), id: 1)  // 'TDSP'
-        RegisterEventHotKey(UInt32(kVK_ANSI_4), UInt32(cmdKey | optionKey | shiftKey), id,
-                            GetApplicationEventTarget(), 0, &ref)
+        let err = RegisterEventHotKey(UInt32(kVK_ANSI_4), UInt32(cmdKey | optionKey | shiftKey), id,
+                                      GetApplicationEventTarget(), 0, &ref)
+        snipLog.notice("hotkey \(label) registered: \(err == noErr) (\(err))")
     }
 }
 

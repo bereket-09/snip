@@ -36,4 +36,6 @@ asks for **Screen Recording** permission; turn Snip on, then quit and reopen it.
 For the permission to survive rebuilds, sign with a stable identity (a self-signed
 "Snip Local" code-signing certificate, or set `SNIP_SIGN_IDENTITY`).
 
+`open snip://capture` (or `snip://clipboard`) triggers Snip from Raycast, Shortcuts or a script.
+
 `swift run Snip --selftest out.png` renders a sample with every mark type.

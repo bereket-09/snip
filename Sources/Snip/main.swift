@@ -40,10 +40,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
 
-    /// `open -a Snip shot.png`, or dropping images on the Dock icon.
+    /// `open -a Snip shot.png`, dropping images on the Dock icon, or the URL scheme:
+    /// snip://capture · snip://clipboard (for Raycast, Shortcuts, Alfred …).
     func application(_ application: NSApplication, open urls: [URL]) {
         MainActor.assumeIsolated {
-            for url in urls { if let img = NSImage(contentsOf: url) { Snip.edit(img) } }
+            for url in urls {
+                if url.scheme == "snip" {
+                    switch url.host {
+                    case "clipboard": Snip.fromClipboard()
+                    default: Snip.capture()
+                    }
+                } else if let img = NSImage(contentsOf: url) {
+                    Snip.edit(img)
+                }
+            }
         }
     }
 
