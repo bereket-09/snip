@@ -273,10 +273,21 @@ final class SnipModel: ObservableObject {
 
     @Published private(set) var doc: Doc
     @Published private(set) var pixelated: CGImage?
-    @Published var tool: SnipTool = .arrow { didSet { if tool != .crop { cropRect = nil } } }
+    @Published var tool: SnipTool = .arrow {
+        didSet {
+            if tool != .crop { cropRect = nil }
+            // Picking a drawing tool starts fresh: the last mark stays put and the palette shows
+            // the new tool's colour (a highlight after a red arrow is yellow, not red).
+            if tool != oldValue, tool != .select { selectedID = nil }
+        }
+    }
     @Published var size = 1
     @Published var selectedID: UUID?
-    @Published var editingID: UUID?
+    @Published var editingID: UUID? {
+        didSet { if editingID != nil, oldValue == nil { textEditStart = doc } }
+    }
+    /// The document when typing started, so a finished text edit is one undo step.
+    private var textEditStart: Doc?
     @Published var cropRect: CGRect?
     @Published var toast: String?
     @Published private(set) var canUndo = false
@@ -310,7 +321,19 @@ final class SnipModel: ObservableObject {
     /// The color the palette shows: the selected mark's, else the tool's.
     var color: Int {
         if let s = selected { return s.color }
-        return toolColors[tool] ?? SnipPalette.red
+        return toolColor
+    }
+    /// The colour a new mark drawn with the current tool gets.
+    var toolColor: Int { toolColors[tool] ?? SnipPalette.red }
+
+    /// Marks or a crop the user has not copied or saved yet.
+    private var exported: (base: CGImage, marks: [SnipMark])?
+    var hasUnsavedWork: Bool {
+        commitText()
+        let changed = !doc.marks.isEmpty || cropRect != nil || undoStack.first.map { $0.base !== doc.base } == true
+        guard changed else { return false }
+        guard let e = exported else { return true }
+        return e.base !== doc.base || e.marks != doc.marks
     }
 
     func setColor(_ i: Int) {
@@ -408,7 +431,10 @@ final class SnipModel: ObservableObject {
         }
         if tool == .crop { drag = .crop(p); cropRect = nil; return }
         let hit = doc.marks.last { $0.hit(p) }
-        if let hit, tool == .select || hit.id == selectedID || double || (tool == .text && hit.kind == .text) {
+        // With a drawing tool, a press inside the selected box draws a new mark there (a box in a
+        // box); its handles still resize it, and the Select tool (V) or a double-click moves it.
+        let movesSelected = hit?.id == selectedID && !(hit?.isBox == true && tool != .select)
+        if let hit, tool == .select || movesSelected || double || (tool == .text && hit.kind == .text) {
             selectedID = hit.id
             if hit.kind == .text, double || tool == .text { editOnClick = hit.id }
             drag = .move(hit.id, hit, p)
@@ -420,14 +446,14 @@ final class SnipModel: ObservableObject {
             drag = .idle
         case .text:
             let m = SnipMark(kind: .text, a: CGPoint(x: p.x, y: p.y - SnipMark.textSize("X", [15, 21, 30][size]).height / 2),
-                             b: p, color: color, size: size)
+                             b: p, color: toolColor, size: size)
             doc.marks.append(m)
             selectedID = m.id
             editingID = m.id
             drag = .idle
         case .step:
             let n = (doc.marks.filter { $0.kind == .step }.map(\.number).max() ?? 0) + 1
-            let m = SnipMark(kind: .step, a: p, b: p, color: color, size: size, number: n)
+            let m = SnipMark(kind: .step, a: p, b: p, color: toolColor, size: size, number: n)
             doc.marks.append(m)
             selectedID = m.id
             drag = .idle
@@ -440,7 +466,7 @@ final class SnipModel: ObservableObject {
             case .pixelate: .pixelate
             default: .arrow
             }
-            let m = SnipMark(kind: kind, a: p, b: p, color: color, size: size)
+            let m = SnipMark(kind: kind, a: p, b: p, color: toolColor, size: size)
             doc.marks.append(m)
             selectedID = m.id
             drag = .create(m.id)
@@ -478,6 +504,12 @@ final class SnipModel: ObservableObject {
             doc.marks.removeAll { $0.id == id }
             if selectedID == id { selectedID = nil }
         }
+        if var start = textEditStart {
+            // A label that was just created starts out empty: undo goes back to before it existed.
+            start.marks.removeAll { $0.kind == .text && $0.text.isEmpty }
+            if start.marks != doc.marks, undoStack.last?.marks != start.marks { undoStack.append(start); redoStack = [] }
+        }
+        textEditStart = nil
     }
 
     // MARK: Commands
@@ -578,6 +610,8 @@ final class SnipModel: ObservableObject {
 
     func render() -> CGImage? {
         commitText()
+        // A crop on screen is what the user expects to get: apply it before copying or saving.
+        if cropRect != nil { applyCrop() }
         let view = SnipCanvas(doc: doc, pixelated: pixelated)
         let r = ImageRenderer(content: view)
         r.scale = scale
@@ -598,6 +632,7 @@ final class SnipModel: ObservableObject {
         pb.clearContents()
         pb.setData(png, forType: .png)
         if let img = NSImage(data: png), let tiff = img.tiffRepresentation { pb.setData(tiff, forType: .tiff) }
+        exported = (doc.base, doc.marks)
         flash("Copied to clipboard")
         return true
     }
@@ -613,6 +648,7 @@ final class SnipModel: ObservableObject {
         panel.directoryURL = UserDefaults.standard.url(forKey: dirKey)
             ?? FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
         let size = doc.size
+        let snapshot = (doc.base, doc.marks)
         let done: (NSApplication.ModalResponse) -> Void = { [weak self] resp in
             guard resp == .OK, let url = panel.url else { return }
             let rep = NSBitmapImageRep(cgImage: cg)
@@ -623,6 +659,7 @@ final class SnipModel: ObservableObject {
             do {
                 try data?.write(to: url)
                 UserDefaults.standard.set(url.deletingLastPathComponent(), forKey: dirKey)
+                self?.exported = snapshot
                 self?.flash("Saved \(url.lastPathComponent)")
             } catch {
                 NSAlert(error: error).runModal()
@@ -788,6 +825,22 @@ final class SnipEditorController: NSObject, NSWindowDelegate {
         if model.copyToClipboard() { window.close() }
     }
 
+    /// Red button, ⌘W and Esc: ask before throwing away marks that were never copied or saved.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard model.hasUnsavedWork else { return true }
+        let a = NSAlert()
+        a.messageText = "Close without copying or saving?"
+        a.informativeText = "Your markup will be lost."
+        a.addButton(withTitle: "Copy & Close")
+        a.addButton(withTitle: "Discard")
+        a.addButton(withTitle: "Cancel")
+        switch a.runModal() {
+        case .alertFirstButtonReturn: return model.copyToClipboard()
+        case .alertSecondButtonReturn: return true
+        default: return false
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
@@ -808,14 +861,14 @@ final class SnipEditorController: NSObject, NSWindowDelegate {
             case "z": mods.contains(.shift) ? model.redo() : model.undo(); return true
             case "c": model.copyToClipboard(); return true
             case "s": model.save(from: window); return true
-            case "w": window.close(); return true
+            case "w": window.performClose(nil); return true
             default: return false
             }
         }
         let step: CGFloat = mods.contains(.shift) ? 10 : 1
         switch code {
         case kVK_Delete, kVK_ForwardDelete: model.deleteSelected(); return true
-        case kVK_Escape: if !model.escape() { window.close() }; return true
+        case kVK_Escape: if !model.escape() { window.performClose(nil) }; return true
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if model.cropRect != nil { model.applyCrop() } else { copyAndClose() }
             return true
@@ -874,7 +927,7 @@ extension SnipTool {
         case .marker: "Drag over text to highlight it, like a marker pen."
         case .text: "Click where the label should go and type, then press ⏎. Drag a label to move it, click it to edit."
         case .step: "Click to drop numbered badges ① ② ③. They count up by themselves."
-        case .pixelate: "Drag over passwords, IPs or names to blur them out."
+        case .pixelate: "Drag over names or IPs to blur them. Blurred text can sometimes be recovered, so crop passwords, keys and tokens out instead."
         case .crop: "Drag over the part to keep, then press ⏎ or Apply Crop."
         }
     }
