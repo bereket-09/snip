@@ -2,11 +2,22 @@
 # Builds Snip.app into ./dist (just the Command Line Tools, no Xcode).
 #   scripts/build-app.sh            release build
 #   scripts/build-app.sh --install  also copy to /Applications and launch it
+#   SNIP_UNIVERSAL=1 scripts/build-app.sh   universal binary (Apple silicon + Intel), as releases use
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/Snip"
+if [ "${SNIP_UNIVERSAL:-}" = "1" ]; then
+  for ARCH in arm64 x86_64; do swift build -c release --arch "$ARCH"; done
+  mkdir -p .build/universal
+  BIN=.build/universal/Snip
+  lipo -create -output "$BIN" \
+    "$(swift build -c release --arch arm64 --show-bin-path)/Snip" \
+    "$(swift build -c release --arch x86_64 --show-bin-path)/Snip"
+  lipo -info "$BIN"
+else
+  swift build -c release
+  BIN="$(swift build -c release --show-bin-path)/Snip"
+fi
 
 APP=dist/Snip.app
 rm -rf "$APP"

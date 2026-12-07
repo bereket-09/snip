@@ -1,0 +1,74 @@
+name: Release
+
+# Builds Snip.dmg when a GitHub release is published and attaches it to that release.
+# Run it by hand (workflow_dispatch) to get the .dmg as a workflow artifact instead.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            V="${{ github.event.release.tag_name }}"
+          else
+            V="$(cat VERSION 2>/dev/null || echo 0.1.0)-dev"
+          fi
+          V="${V#v}"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "$V" > VERSION
+
+      - name: Show toolchain
+        run: swift --version
+
+      - name: Build Snip.app (universal, ad-hoc signed)
+        env:
+          SNIP_SIGN_IDENTITY: "-"
+          SNIP_UNIVERSAL: "1"
+        run: scripts/build-app.sh
+
+      - name: Package .dmg
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          STAGE="$(mktemp -d)/Snip"
+          mkdir -p "$STAGE"
+          cp -R dist/Snip.app "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          DMG="dist/Snip-$V.dmg"
+          hdiutil create -volname "Snip $V" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov "$DMG"
+          (cd dist && shasum -a 256 "Snip-$V.dmg" > "Snip-$V.dmg.sha256")
+          cat "dist/Snip-$V.dmg.sha256"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+      - name: Check the .dmg mounts
+        run: |
+          MNT="$(mktemp -d)"
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT"
+          test -x "$MNT/Snip.app/Contents/MacOS/Snip"
+          codesign --verify --strict "$MNT/Snip.app"
+          hdiutil detach "$MNT"
+
+      - name: Upload to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" "$DMG" "$DMG.sha256" --clobber -R "${{ github.repository }}"
+
+      - name: Keep as workflow artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Snip-${{ steps.ver.outputs.version }}
+          path: |
+            dist/Snip-*.dmg
+            dist/Snip-*.dmg.sha256

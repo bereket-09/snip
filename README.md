@@ -1,10 +1,27 @@
-# Snip
+# Snip: a free screenshot and markup tool for Mac
 
-**A small macOS menu bar app for screenshots you need to mark up.** Capture a region, draw arrows, boxes, highlights, text, step numbers or blur, then copy or save.
+[![Latest release](https://img.shields.io/github/v/release/bereket-09/snip?label=download&sort=semver)](https://github.com/bereket-09/snip/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![macOS 14+](https://img.shields.io/badge/macOS-14%2B-lightgrey)
+
+**Snip is a free, open-source menu bar app for macOS that captures screenshots and lets you annotate them.** Press a hotkey, drag a region, then mark it up with arrows, boxes, highlights, text, numbered steps or blur, and copy or save the result. It is a lightweight, no-account alternative for the quick "capture and annotate" part of tools like Snagit, CleanShot X or Skitch.
 
 ![Snip editor marking up a screenshot](docs/screenshots/editor.png)
 
 > The screenshot being marked up is sample data from [TermDeck](https://github.com/bereket-09/termdeck), not a real system.
+
+## Download
+
+**[Download the latest Snip.dmg](https://github.com/bereket-09/snip/releases/latest)** (macOS 14 Sonoma or later, Apple silicon and Intel).
+
+1. Open the `.dmg` and drag **Snip** into **Applications**.
+2. Snip is not notarized by Apple, so the first launch is blocked. **Right-click Snip.app → Open → Open**, or run:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/Snip.app
+   ```
+3. Snip lives in the menu bar (scissors icon). The first capture asks for **Screen Recording** permission: turn Snip on in System Settings → Privacy & Security → Screen Recording, then quit and reopen Snip.
+
+Each release also has a `.sha256` file to check the download. You can also [build it from source](#build-from-source).
 
 ---
 
@@ -23,13 +40,13 @@
 - **Scriptable**: `open snip://capture` or `open snip://clipboard` triggers Snip from Raycast, Shortcuts, Alfred or a script.
 - **Open at Login** from the menu bar menu.
 
-## Screenshots
+## Screenshots of the annotation editor
 
 | Marked-up result (copied or saved) | Every mark type (`--selftest` output) |
 |---|---|
 | ![Exported result](docs/screenshots/result.png) | ![All mark types](docs/screenshots/marks.png) |
 
-## Keyboard shortcuts
+## Keyboard shortcuts for the screenshot editor
 
 In the editor:
 
@@ -60,7 +77,7 @@ In the editor:
 - The Xcode Command Line Tools with a Swift 6 toolchain. Full Xcode is not needed.
 - **Screen Recording** permission, which the first capture asks for.
 
-## Build and run
+## Build from source
 
 ```bash
 scripts/build-app.sh            # builds dist/Snip.app
@@ -91,7 +108,7 @@ docs/screenshots/         README images
 
 ## Status
 
-Snip is in daily personal use, at version 0.1.0. The only automated check is `--selftest`, which drives the editor model through every mark type, a text move and edit, and undo/redo, then renders a PNG. It is not distributed; build it locally.
+Snip is in daily personal use, at version 0.1.0. The only automated check is `--selftest`, which drives the editor model through every mark type, a text move and edit, and undo/redo, then renders a PNG. Signed, ready-to-run builds are on the [Releases page](https://github.com/bereket-09/snip/releases); they are ad-hoc signed and not notarized, so see [Download](#download) for the first-open step.
 
 ## License
 
