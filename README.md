@@ -92,3 +92,7 @@ docs/screenshots/         README images
 ## Status
 
 Snip is in daily personal use, at version 0.1.0. The only automated check is `--selftest`, which drives the editor model through every mark type, a text move and edit, and undo/redo, then renders a PNG. It is not distributed; build it locally.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
