@@ -8,7 +8,7 @@
 
 ![Snip editor marking up a screenshot](docs/screenshots/editor.png)
 
-> The screenshot being marked up is sample data from [RohaXterm](https://github.com/bereket-09/RohaXterm) (formerly TermDeck), not a real system.
+> The screenshot being marked up is sample data from [RohaXterm](https://github.com/bereket-09/RohaXterm), not a real system.
 
 ## Download
 
